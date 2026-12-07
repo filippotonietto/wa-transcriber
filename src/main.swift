@@ -28,6 +28,7 @@ enum K {
     static let pollSeconds = 3.0
     static let pendingTTL = 24.0 * 3600  // how long to wait for a voice message to be downloaded
     static let recentInMenu = 8
+    static let workerIdleSeconds = 120.0  // the loaded model holds ~2.8 GB; a warm restart costs ~1 s
 }
 
 let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -259,7 +260,9 @@ final class Worker {
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
-    private func ensureRunning() throws {
+    var isRunning: Bool { proc?.isRunning ?? false }
+
+    func ensureRunning() throws {
         if let p = proc, p.isRunning { return }
         guard let uv = Worker.findUV() else { throw DBError("uv not found (install it with: brew install uv)") }
         guard let script = Bundle.main.url(forResource: "worker", withExtension: "py") else {
@@ -292,6 +295,7 @@ final class Worker {
             guard let self else { return }
             self.queue.async {
                 log("Worker exited (status \(p.terminationStatus))")
+                guard self.proc === p else { return }  // an idle-stopped worker exiting after its replacement started
                 self.proc = nil
                 self.stdin = nil
                 self.onExit?()
@@ -322,6 +326,14 @@ final class Worker {
     }
 
     func stop() { proc?.terminate() }
+
+    /// Closing stdin ends the worker's read loop, so it exits once it has answered every request it received.
+    func stopWhenIdle() {
+        try? stdin?.close()
+        proc = nil
+        stdin = nil
+        buffer.removeAll()
+    }
 }
 
 // MARK: - Engine
@@ -354,6 +366,7 @@ final class Engine {
     private var backfillSince: Double?
     private var timer: DispatchSourceTimer?
     private var inError = false
+    private var workerLastUsed = Date()
 
     init(store: Store) { self.store = store }
 
@@ -366,6 +379,9 @@ final class Engine {
             t.setEventHandler { [weak self] in self?.tick() }
             t.resume()
             self.timer = t
+            // Start the worker now so the slow first import and model load happen before a voice message arrives.
+            do { try self.worker.ensureRunning() } catch { log("Could not start worker: \(error)") }
+            self.workerLastUsed = Date()
         }
     }
 
@@ -398,6 +414,10 @@ final class Engine {
             }
         }
         pump()
+        if inFlight == nil, jobs.isEmpty, worker.isRunning, Date().timeIntervalSince(workerLastUsed) > K.workerIdleSeconds {
+            log("Stopping idle worker")
+            worker.stopWhenIdle()
+        }
     }
 
     private func wanted(_ vn: VoiceNote) -> Bool {
@@ -473,6 +493,7 @@ final class Engine {
 
     private func finish(_ vn: VoiceNote, text: String?, error: String?, language: String? = nil) {
         inFlight = nil
+        workerLastUsed = Date()
         queued.remove(vn.pk)
         if let error {
             log("Transcription failed (\(vn.path.lastPathComponent)): \(error)")

@@ -31,6 +31,7 @@ if _cache.exists():
 os.environ.setdefault("TQDM_DISABLE", "1")
 
 import mlx_whisper  # noqa: E402
+import numpy as np  # noqa: E402
 
 
 def transcribe(path: str, language: str | None) -> tuple[str, str | None]:
@@ -47,6 +48,8 @@ def transcribe(path: str, language: str | None) -> tuple[str, str | None]:
 
 def serve() -> None:
     out = sys.stdout
+    # Load the model and compile the kernels before reporting ready: one second of silence.
+    mlx_whisper.transcribe(np.zeros(16_000, dtype=np.float32), path_or_hf_repo=MODEL, verbose=None)
     print(json.dumps({"ready": True}), file=out, flush=True)
     for line in sys.stdin:
         line = line.strip()
