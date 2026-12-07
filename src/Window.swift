@@ -2,6 +2,7 @@
 
 import AppKit
 import AVFoundation
+import Charts
 import ServiceManagement
 import SwiftUI
 
@@ -46,7 +47,7 @@ struct MainView: View {
         } detail: {
             switch model.pane ?? .transcripts {
             case .transcripts: TranscriptsView(model: model)
-            case .statistics: Text("Statistics")
+            case .statistics: StatisticsView(transcripts: model.transcripts)
             case .settings: SettingsView()
             }
         }
@@ -194,6 +195,94 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
         DispatchQueue.main.async { self.stop() }
     }
 }
+
+struct StatisticsView: View {
+    let transcripts: [Transcript]
+
+    private struct Bin: Identifiable {
+        let key: String
+        let date: Date
+        let minutes: Double
+        let count: Int
+        var id: String { key }
+    }
+
+    private func bins(_ key: (Transcript) -> String) -> [Bin] {
+        Dictionary(grouping: transcripts, by: key).map { k, ts in
+            Bin(key: k, date: Date(timeIntervalSince1970: ts[0].date), minutes: Double(ts.reduce(0) { $0 + $1.duration }) / 60,
+                count: ts.count)
+        }
+    }
+
+    private var perDay: [Bin] {
+        let cutoff = Calendar.current.date(byAdding: .day, value: -30, to: Calendar.current.startOfDay(for: Date()))!
+        return bins { formatDay($0.date) }.filter { $0.date >= cutoff }
+            .map { Bin(key: $0.key, date: Calendar.current.startOfDay(for: $0.date), minutes: $0.minutes, count: $0.count) }
+    }
+
+    private var perChat: [Bin] { Array(bins(\.chat).sorted { $0.minutes > $1.minutes }.prefix(10)) }
+    private var perLanguage: [Bin] { bins { $0.language ?? "Not recorded" }.sorted { $0.count > $1.count } }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                HStack(spacing: 40) {
+                    stat("Transcripts", "\(transcripts.count)")
+                    stat("Minutes transcribed", String(format: "%.1f", Double(transcripts.reduce(0) { $0 + $1.duration }) / 60))
+                    stat("Chats", "\(Set(transcripts.map(\.chat)).count)")
+                }
+                section("Minutes per day, last 30 days") {
+                    let today = Calendar.current.startOfDay(for: Date())
+                    Chart(perDay) { BarMark(x: .value("Day", $0.date, unit: .day), y: .value("Minutes", $0.minutes)) }
+                        .chartXScale(domain: Calendar.current.date(byAdding: .day, value: -30, to: today)!
+                            ... Calendar.current.date(byAdding: .day, value: 1, to: today)!)
+                        .chartXAxis {
+                            AxisMarks(values: .stride(by: .day, count: 5)) {
+                                AxisGridLine()
+                                AxisValueLabel(format: .dateTime.month(.abbreviated).day())
+                            }
+                        }
+                        .frame(height: 180)
+                }
+                section("Minutes per chat, top 10") {
+                    Chart(perChat) { BarMark(x: .value("Minutes", $0.minutes), y: .value("Chat", $0.key)) }
+                        .frame(height: CGFloat(max(perChat.count, 1)) * 28 + 30)
+                }
+                section("Languages") {
+                    Chart(perLanguage) {
+                        SectorMark(angle: .value("Transcripts", $0.count), innerRadius: .ratio(0.55))
+                            .foregroundStyle(by: .value("Language", $0.key))
+                    }
+                    .frame(height: 180)
+                }
+            }
+            .padding(24)
+        }
+        .navigationTitle("Statistics")
+    }
+
+    private func stat(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value).font(.system(size: 28, weight: .semibold)).monospacedDigit()
+            Text(title).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func section(_ title: String, @ViewBuilder _ content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.headline)
+            content()
+        }
+    }
+}
+
+private let dayFormat: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "yyyy-MM-dd"
+    return f
+}()
+
+func formatDay(_ unix: Double) -> String { dayFormat.string(from: Date(timeIntervalSince1970: unix)) }
 
 struct SettingsView: View {
     @AppStorage("paused") private var paused = false
