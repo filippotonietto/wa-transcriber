@@ -18,7 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let notifier = Notifier()
     private let mainWindow = MainWindowController()
     private var state: UIState = .idle
-    private var statusText = "Starting…"
+    private var statusText = "Starting…" { didSet { mainWindow.model.status = statusText } }
     private var animTimer: Timer?
     private var animFrame = 0
 
@@ -37,6 +37,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu()
         menu.delegate = self
         statusItem.menu = menu
+        statusItem.isVisible = Settings.showMenuBarIcon
+        if !Settings.showMenuBarIcon { mainWindow.show() }
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) {
+            [weak self] _ in self?.settingsChanged()
+        }
 
         do {
             store = try Store()
@@ -187,8 +192,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
 
-        menu.addItem(NSMenuItem.sectionHeader(title: "Recent transcripts · click to copy"))
-        let recent = store?.recent(K.recentInMenu) ?? []
+        menu.addItem(NSMenuItem.sectionHeader(title: "Latest transcript · click to copy"))
+        let recent = store?.recent(1) ?? []
         if recent.isEmpty {
             let none = NSMenuItem(title: "No transcripts yet", action: nil, keyEquivalent: "")
             none.isEnabled = false
@@ -215,25 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
         menu.addItem(action("Transcribe Last 24 Hours", #selector(backfill)))
-        menu.addItem(action("Transcribe Audio File…", #selector(pickFile)))
-        menu.addItem(action("Open History", #selector(openHistory)))
-        menu.addItem(action("Show Data Folder", #selector(showDataFolder)))
-        menu.addItem(.separator())
         menu.addItem(toggle("Paused", Settings.paused, #selector(togglePause)))
-        menu.addItem(toggle("Include My Own Voice Messages", Settings.includeMine, #selector(toggleMine)))
-        menu.addItem(toggle("Notifications", Settings.notifications, #selector(toggleNotifications)))
-
-        let langItem = NSMenuItem(title: "Language", action: nil, keyEquivalent: "")
-        let langMenu = NSMenu()
-        for (code, name) in [("", "Automatic"), ("it", "Italiano"), ("en", "English"), ("es", "Español"),
-                             ("fr", "Français"), ("de", "Deutsch")] {
-            let i = toggle(name, Settings.language == code, #selector(setLanguage(_:)))
-            i.representedObject = code
-            langMenu.addItem(i)
-        }
-        langItem.submenu = langMenu
-        menu.addItem(langItem)
-        menu.addItem(toggle("Launch at Login", SMAppService.mainApp.status == .enabled, #selector(toggleLogin)))
         menu.addItem(.separator())
         menu.addItem(action("Open WA Transcriber…", #selector(openWindow)))
         menu.addItem(action("Quit WA Transcriber", #selector(quit), key: "q"))
@@ -275,35 +262,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSWorkspace.shared.open(writeHistoryHTML(store?.recent() ?? []))
     }
 
-    @objc private func showDataFolder() {
-        NSWorkspace.shared.activateFileViewerSelecting([K.appDir])
+    /// Settings can change from the window as well as from the menu.
+    private func settingsChanged() {
+        statusItem.isVisible = Settings.showMenuBarIcon
+        switch state {
+        case .idle, .paused: setState(Settings.paused ? .paused : .idle)
+        default: break
+        }
     }
 
     @objc private func togglePause() {
         Settings.paused.toggle()
         if case .busy = state { return }
         setState(Settings.paused ? .paused : .idle)
-    }
-
-    @objc private func toggleMine() { Settings.includeMine.toggle() }
-    @objc private func toggleNotifications() { Settings.notifications.toggle() }
-    @objc private func setLanguage(_ sender: NSMenuItem) { Settings.language = sender.representedObject as? String ?? "" }
-
-    @objc private func toggleLogin() {
-        do {
-            if SMAppService.mainApp.status == .enabled {
-                try SMAppService.mainApp.unregister()
-            } else {
-                try SMAppService.mainApp.register()
-            }
-        } catch {
-            log("Launch at login: \(error)")
-            let a = NSAlert()
-            a.messageText = "Couldn't change Launch at Login"
-            a.informativeText = "\(error.localizedDescription)\n\nYou can change it in System Settings › General › Login Items."
-            NSApp.activate(ignoringOtherApps: true)
-            a.runModal()
-        }
     }
 
     private func setupLoginItemOnFirstRun() {

@@ -22,9 +22,11 @@ enum K {
     static let audioMessageType = 3
     static let pollSeconds = 3.0
     static let pendingTTL = 24.0 * 3600  // how long to wait for a voice message to be downloaded
-    static let recentInMenu = 8
     static let jobTimeout = 120.0  // ~100x real time when measured, so only a hung worker reaches this
     static let maxAttempts = 3
+    static let model = "mlx-community/cohere-transcribe-2.0-6bit"
+    static let languages = [("", "Automatic"), ("it", "Italiano"), ("en", "English"), ("es", "Español"),
+                            ("fr", "Français"), ("de", "Deutsch")]
 }
 
 let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -57,11 +59,13 @@ func fmtDuration(_ s: Int) -> String { s > 0 ? String(format: "%d:%02d", s / 60,
 enum Settings {
     static let d = UserDefaults.standard
     static func register() {
-        d.register(defaults: ["paused": false, "includeMine": false, "notifications": true, "language": ""])
+        d.register(defaults: ["paused": false, "includeMine": false, "notifications": true, "language": "",
+                              "showMenuBarIcon": true])
     }
     static var paused: Bool { get { d.bool(forKey: "paused") } set { d.set(newValue, forKey: "paused") } }
     static var includeMine: Bool { get { d.bool(forKey: "includeMine") } set { d.set(newValue, forKey: "includeMine") } }
     static var notifications: Bool { get { d.bool(forKey: "notifications") } set { d.set(newValue, forKey: "notifications") } }
+    static var showMenuBarIcon: Bool { d.bool(forKey: "showMenuBarIcon") }
     /// "" = automatic language detection
     static var language: String { get { d.string(forKey: "language") ?? "" } set { d.set(newValue, forKey: "language") } }
 }
@@ -278,6 +282,7 @@ final class Worker {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(K.home.path)/.local/bin:" + (env["PATH"] ?? "/usr/bin:/bin")
         env["PYTHONUNBUFFERED"] = "1"
+        env["WA_MODEL"] = K.model
         p.environment = env
 
         let inPipe = Pipe(), outPipe = Pipe()
