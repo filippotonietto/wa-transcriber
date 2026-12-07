@@ -56,6 +56,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         engine = Engine(store: store)
         engine.onEvent = { [weak self] in self?.handle($0) }
         engine.start()
+        mainWindow.model.store = store
+        mainWindow.model.engine = engine
+        mainWindow.model.reload()
         setState(Settings.paused ? .paused : .idle)
         log("App started")
     }
@@ -169,6 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .error(let m): setState(.error(m))
         case .recovered: setState(Settings.paused ? .paused : .idle)
         case .done(let vn, let text):
+            mainWindow.model.reload()
             if Settings.notifications {
                 let d = fmtDuration(vn.duration)
                 notifier.show(title: vn.label, subtitle: "WhatsApp voice message" + (d.isEmpty ? "" : " · \(d)"), body: text)
@@ -247,19 +251,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func backfill() {
         statusText = "Looking for voice messages from the last 24 hours…"
         engine?.requestBackfill(hours: 24)
-    }
-
-    @objc private func pickFile() {
-        NSApp.activate(ignoringOtherApps: true)
-        let p = NSOpenPanel()
-        p.allowedContentTypes = [.audio]
-        p.allowsMultipleSelection = true
-        p.message = "Choose one or more audio files to transcribe"
-        if p.runModal() == .OK { p.urls.forEach { engine?.enqueueFile($0) } }
-    }
-
-    @objc private func openHistory() {
-        NSWorkspace.shared.open(writeHistoryHTML(store?.recent() ?? []))
     }
 
     /// Settings can change from the window as well as from the menu.

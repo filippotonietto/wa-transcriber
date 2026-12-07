@@ -1,6 +1,7 @@
 // WA Transcriber — main window (SwiftUI hosted in an NSWindow).
 
 import AppKit
+import AVFoundation
 import ServiceManagement
 import SwiftUI
 
@@ -19,6 +20,11 @@ enum Pane: String, CaseIterable, Identifiable {
 final class WindowModel: ObservableObject {
     @Published var pane: Pane? = .transcripts
     @Published var status = ""
+    @Published var transcripts: [Transcript] = []
+    var store: Store?
+    var engine: Engine?
+
+    func reload() { transcripts = store?.recent() ?? [] }
 }
 
 struct MainView: View {
@@ -39,12 +45,153 @@ struct MainView: View {
             }
         } detail: {
             switch model.pane ?? .transcripts {
-            case .transcripts: Text("Transcripts")
+            case .transcripts: TranscriptsView(model: model)
             case .statistics: Text("Statistics")
             case .settings: SettingsView()
             }
         }
         .frame(minWidth: 760, minHeight: 480)
+    }
+}
+
+enum Period: String, CaseIterable, Identifiable {
+    case all = "All time", today = "Today", week = "Last 7 days", month = "Last 30 days"
+    var id: Self { self }
+    var since: Double? {
+        let now = Date().timeIntervalSince1970
+        switch self {
+        case .all: return nil
+        case .today: return Calendar.current.startOfDay(for: Date()).timeIntervalSince1970
+        case .week: return now - 7 * 86400
+        case .month: return now - 30 * 86400
+        }
+    }
+}
+
+private let dateFormat: DateFormatter = {
+    let f = DateFormatter()
+    f.dateStyle = .medium
+    f.timeStyle = .short
+    return f
+}()
+
+func formatDate(_ unix: Double) -> String { dateFormat.string(from: Date(timeIntervalSince1970: unix)) }
+
+struct TranscriptsView: View {
+    @ObservedObject var model: WindowModel
+    @StateObject private var player = Player()
+    @State private var search = ""
+    @State private var chat = ""
+    @State private var period = Period.all
+    @State private var selection: Int64?
+
+    private var chats: [String] { Set(model.transcripts.map(\.chat)).sorted() }
+
+    private var rows: [Transcript] {
+        let since = period.since
+        return model.transcripts.filter { t in
+            (chat.isEmpty || t.chat == chat) && (since.map { t.date >= $0 } ?? true)
+                && (search.isEmpty || t.text.localizedCaseInsensitiveContains(search)
+                    || t.label.localizedCaseInsensitiveContains(search))
+        }
+    }
+
+    var body: some View {
+        VSplitView {
+            Table(rows, selection: $selection) {
+                TableColumn("Date") { Text(formatDate($0.date)) }.width(min: 120, ideal: 150)
+                TableColumn("From") { Text($0.label) }.width(min: 100, ideal: 180)
+                TableColumn("Length") { Text(fmtDuration($0.duration)).monospacedDigit() }.width(min: 44, ideal: 50)
+                TableColumn("Transcript") { Text($0.text).lineLimit(1) }
+            }
+            .frame(minHeight: 180)
+            detail.frame(minHeight: 140)
+        }
+        .navigationTitle("Transcripts")
+        .navigationSubtitle("\(rows.count) of \(model.transcripts.count)")
+        .searchable(text: $search, prompt: "Search transcripts")
+        .toolbar {
+            Picker("Chat", selection: $chat) {
+                Text("All chats").tag("")
+                ForEach(chats, id: \.self) { Text($0).tag($0) }
+            }
+            Picker("Period", selection: $period) {
+                ForEach(Period.allCases) { Text($0.rawValue).tag($0) }
+            }
+            Button { model.engine?.requestBackfill(hours: 24) } label: {
+                Label("Transcribe Last 24 Hours", systemImage: "clock.arrow.circlepath")
+            }
+            .help("Transcribe Last 24 Hours")
+            Button(action: pickFiles) { Label("Transcribe Audio File…", systemImage: "doc.badge.plus") }
+                .help("Transcribe Audio File…")
+        }
+        .onDisappear { player.stop() }
+    }
+
+    @ViewBuilder private var detail: some View {
+        if let t = model.transcripts.first(where: { $0.pk == selection }) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(t.label).font(.headline)
+                        Text([formatDate(t.date), fmtDuration(t.duration), t.language ?? ""]
+                            .filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button { player.toggle(t) } label: {
+                        Label(player.playing == t.pk ? "Stop" : "Play",
+                              systemImage: player.playing == t.pk ? "stop.fill" : "play.fill")
+                    }
+                    .disabled(!FileManager.default.fileExists(atPath: t.path))
+                    Button { copyToPasteboard(t.text) } label: { Label("Copy", systemImage: "doc.on.doc") }
+                }
+                ScrollView {
+                    Text(t.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding()
+        } else {
+            Text("Select a transcript").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func pickFiles() {
+        let p = NSOpenPanel()
+        p.allowedContentTypes = [.audio]
+        p.allowsMultipleSelection = true
+        p.message = "Choose one or more audio files to transcribe"
+        if p.runModal() == .OK { p.urls.forEach { model.engine?.enqueueFile($0) } }
+    }
+}
+
+final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
+    @Published var playing: Int64?
+    private var player: AVAudioPlayer?
+
+    func toggle(_ t: Transcript) {
+        let was = playing
+        stop()
+        guard was != t.pk else { return }
+        do {
+            let p = try AVAudioPlayer(contentsOf: URL(fileURLWithPath: t.path))
+            p.delegate = self
+            p.play()
+            player = p
+            playing = t.pk
+        } catch {
+            log("Playback failed (\(t.path)): \(error)")
+        }
+    }
+
+    func stop() {
+        player?.stop()
+        player = nil
+        playing = nil
+    }
+
+    func audioPlayerDidFinishPlaying(_ p: AVAudioPlayer, successfully flag: Bool) {
+        DispatchQueue.main.async { self.stop() }
     }
 }
 
@@ -132,6 +279,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             w.delegate = self
             window = w
         }
+        model.reload()
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)

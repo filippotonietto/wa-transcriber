@@ -14,7 +14,6 @@ enum K {
 
     static let appDir = home.appendingPathComponent("Library/Application Support/WA Transcriber")
     static let stateDB = appDir.appendingPathComponent("transcripts.sqlite").path
-    static let historyHTML = appDir.appendingPathComponent("history.html")
     static let logFile = appDir.appendingPathComponent("app.log")
     static let workerLog = appDir.appendingPathComponent("worker.log")
 
@@ -201,12 +200,16 @@ enum WhatsApp {
 
 // MARK: - Transcript store
 
-struct Transcript {
+struct Transcript: Identifiable, Hashable {
     let pk: Int64
     let date: Double
+    let chat: String
     let label: String
     let duration: Int
+    let path: String
     let text: String
+    let language: String?
+    var id: Int64 { pk }
 }
 
 final class Store {
@@ -243,9 +246,11 @@ final class Store {
 
     func recent(_ n: Int? = nil) -> [Transcript] {
         let limit = n.map { " LIMIT \($0)" } ?? ""
-        let rows = run("SELECT msg_pk, date, label, duration, text FROM transcripts ORDER BY date DESC" + limit) ?? []
-        return rows.map { Transcript(pk: asInt($0[0]), date: asDouble($0[1]), label: asString($0[2]) ?? "",
-                                     duration: Int(asInt($0[3])), text: asString($0[4]) ?? "") }
+        let rows = run("SELECT msg_pk, date, chat, label, duration, path, text, language FROM transcripts ORDER BY date DESC"
+                       + limit) ?? []
+        return rows.map { Transcript(pk: asInt($0[0]), date: asDouble($0[1]), chat: asString($0[2]) ?? "",
+                                     label: asString($0[3]) ?? "", duration: Int(asInt($0[4])), path: asString($0[5]) ?? "",
+                                     text: asString($0[6]) ?? "", language: asString($0[7])) }
     }
 }
 
@@ -632,37 +637,3 @@ func copyToPasteboard(_ s: String) {
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(s, forType: .string)
 }
-
-// MARK: - HTML history
-
-func writeHistoryHTML(_ items: [Transcript]) -> URL {
-    func esc(_ s: String) -> String {
-        s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
-    }
-    let f = DateFormatter()
-    f.dateStyle = .short
-    f.timeStyle = .short
-    let body = items.map { t -> String in
-        let d = fmtDuration(t.duration)
-        let when = f.string(from: Date(timeIntervalSince1970: t.date)) + (d.isEmpty ? "" : " · \(d)")
-        return "<article><header><b>\(esc(t.label))</b><span>\(when)</span></header><p>\(esc(t.text))</p></article>"
-    }.joined()
-    let html = """
-        <!doctype html><html lang="en"><meta charset="utf-8"><title>WhatsApp transcripts</title>
-        <style>
-        body{font:15px/1.5 -apple-system,system-ui;max-width:760px;margin:2rem auto;padding:0 1rem;color:#222}
-        h1{font-size:22px} input{width:100%;box-sizing:border-box;font-size:16px;padding:.6rem .8rem;border:1px solid #ccc;border-radius:8px;margin-bottom:1rem}
-        article{border-bottom:1px solid #eee;padding:.8rem 0} header{display:flex;justify-content:space-between;gap:1rem}
-        header span{color:#888;font-size:13px;white-space:nowrap} p{margin:.3rem 0 0}
-        @media (prefers-color-scheme:dark){body{background:#1e1e1e;color:#ddd}article{border-color:#333}input{background:#2a2a2a;color:#ddd;border-color:#444}}
-        </style>
-        <h1>WhatsApp transcripts</h1><input id="q" placeholder="Search…" autofocus>
-        <div id="list">\(body.isEmpty ? "<p>No transcripts yet.</p>" : body)</div>
-        <script>q.oninput=()=>{const s=q.value.toLowerCase();for(const a of list.children)a.style.display=a.textContent.toLowerCase().includes(s)?'':'none'}</script>
-        </html>
-        """
-    try? html.write(to: K.historyHTML, atomically: true, encoding: .utf8)
-    return K.historyHTML
-}
-
