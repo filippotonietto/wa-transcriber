@@ -1,6 +1,6 @@
 # Main window
 
-> Working document. Captured during design; updated as decisions land.
+> Working document. Captured during design; updated as decisions land. All six stages are implemented on `feat/main-window`.
 
 ## Vision
 
