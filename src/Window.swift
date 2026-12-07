@@ -221,7 +221,6 @@ struct StatisticsView: View {
     }
 
     private var perChat: [Bin] { Array(bins(\.chat).sorted { $0.minutes > $1.minutes }.prefix(10)) }
-    private var perLanguage: [Bin] { bins { $0.language ?? "Not recorded" }.sorted { $0.count > $1.count } }
 
     var body: some View {
         ScrollView {
@@ -247,13 +246,6 @@ struct StatisticsView: View {
                 section("Minutes per chat, top 10") {
                     Chart(perChat) { BarMark(x: .value("Minutes", $0.minutes), y: .value("Chat", $0.key)) }
                         .frame(height: CGFloat(max(perChat.count, 1)) * 28 + 30)
-                }
-                section("Languages") {
-                    Chart(perLanguage) {
-                        SectorMark(angle: .value("Transcripts", $0.count), innerRadius: .ratio(0.55))
-                            .foregroundStyle(by: .value("Language", $0.key))
-                    }
-                    .frame(height: 180)
                 }
             }
             .padding(24)

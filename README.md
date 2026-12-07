@@ -72,7 +72,7 @@ A monochrome symbol (SF Symbol `waveform`) that adapts to light and dark mode:
 While the window is open the app has a Dock icon and an app menu (Settings… is Cmd-,); closing it returns the app to the menu bar.
 
 - **Transcripts**: every transcript in a table, with search, filters by chat and period, the full text, *Copy*, *Play* for the original audio, and toolbar buttons for *Transcribe Last 24 Hours* and *Transcribe Audio File…* (any audio file, several at once).
-- **Statistics**: totals, minutes transcribed per day over the last 30 days, minutes per chat, and languages.
+- **Statistics**: totals, minutes transcribed per day over the last 30 days, and minutes per chat.
 - **Settings**: Paused, Include my own voice messages, Language (auto-detected by default), the model in use, Notifications, Show menu bar icon, Launch at login, Show Data Folder.
 
 With *Show menu bar icon* off, the app keeps running without an icon; open *WA Transcriber* again from Spotlight or Finder to show the window, which also opens at every launch.
