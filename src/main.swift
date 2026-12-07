@@ -1,7 +1,7 @@
 // WA Transcriber — native macOS menu bar app.
 //
 // Reads the local WhatsApp Desktop database (read-only), finds new voice
-// messages and hands them to a Python worker (MLX Whisper, fully on-device)
+// messages and hands them to a Python worker (Cohere Transcribe on MLX, fully on-device)
 // for transcription. Shows a notification with the text and keeps a history.
 
 import AppKit
@@ -28,7 +28,7 @@ enum K {
     static let pollSeconds = 3.0
     static let pendingTTL = 24.0 * 3600  // how long to wait for a voice message to be downloaded
     static let recentInMenu = 8
-    static let workerIdleSeconds = 120.0  // the loaded model holds ~2.8 GB; a warm restart costs ~1 s
+    static let workerIdleSeconds = 120.0  // the worker holds ~3 GB while loaded; a warm restart costs ~1 s
 }
 
 let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -241,7 +241,7 @@ final class Store {
     }
 }
 
-// MARK: - Python worker (MLX Whisper)
+// MARK: - Python worker (Cohere Transcribe on MLX)
 
 final class Worker {
     private var proc: Process?
