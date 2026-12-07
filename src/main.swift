@@ -1,7 +1,7 @@
 // WA Transcriber — native macOS menu bar app.
 //
 // Reads the local WhatsApp Desktop database (read-only), finds new voice
-// messages and hands them to a Python worker (MLX Whisper, fully on-device)
+// messages and hands them to a Python worker (Cohere Transcribe on MLX, fully on-device)
 // for transcription. Shows a notification with the text and keeps a history.
 
 import AppKit
@@ -28,6 +28,8 @@ enum K {
     static let pollSeconds = 3.0
     static let pendingTTL = 24.0 * 3600  // how long to wait for a voice message to be downloaded
     static let recentInMenu = 8
+    static let jobTimeout = 120.0  // ~100x real time when measured, so only a hung worker reaches this
+    static let maxAttempts = 3
 }
 
 let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -222,25 +224,33 @@ final class Store {
         try db.query("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)")
     }
 
-    func get(_ k: String) -> String? { asString((try? db.query("SELECT v FROM kv WHERE k=?", [k]))?.first?.first ?? nil) }
-    func set(_ k: String, _ v: String) { _ = try? db.query("INSERT OR REPLACE INTO kv VALUES (?, ?)", [k, v]) }
-    func has(_ pk: Int64) -> Bool { !((try? db.query("SELECT 1 FROM transcripts WHERE msg_pk=?", [pk])) ?? []).isEmpty }
+    @discardableResult
+    private func run(_ sql: String, _ args: [Any?] = []) -> [[Any?]]? {
+        do { return try db.query(sql, args) } catch {
+            log("Transcript store error: \(error)")
+            return nil
+        }
+    }
+
+    func get(_ k: String) -> String? { asString(run("SELECT v FROM kv WHERE k=?", [k])?.first?.first ?? nil) }
+    func set(_ k: String, _ v: String) { run("INSERT OR REPLACE INTO kv VALUES (?, ?)", [k, v]) }
+    func has(_ pk: Int64) -> Bool { !(run("SELECT 1 FROM transcripts WHERE msg_pk=?", [pk]) ?? []).isEmpty }
 
     func add(_ vn: VoiceNote, text: String, language: String?) {
-        _ = try? db.query("INSERT OR REPLACE INTO transcripts VALUES (?,?,?,?,?,?,?,?,?,?)",
+        run("INSERT OR REPLACE INTO transcripts VALUES (?,?,?,?,?,?,?,?,?,?)",
                           [vn.pk, vn.date, vn.chat, vn.sender, vn.label, vn.duration, vn.path.path, text,
                            language, Date().timeIntervalSince1970])
     }
 
     func recent(_ n: Int? = nil) -> [Transcript] {
         let limit = n.map { " LIMIT \($0)" } ?? ""
-        let rows = (try? db.query("SELECT msg_pk, date, label, duration, text FROM transcripts ORDER BY date DESC" + limit)) ?? []
+        let rows = run("SELECT msg_pk, date, label, duration, text FROM transcripts ORDER BY date DESC" + limit) ?? []
         return rows.map { Transcript(pk: asInt($0[0]), date: asDouble($0[1]), label: asString($0[2]) ?? "",
                                      duration: Int(asInt($0[3])), text: asString($0[4]) ?? "") }
     }
 }
 
-// MARK: - Python worker (MLX Whisper)
+// MARK: - Python worker (Cohere Transcribe on MLX)
 
 final class Worker {
     private var proc: Process?
@@ -259,7 +269,9 @@ final class Worker {
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
-    private func ensureRunning() throws {
+    var isRunning: Bool { proc?.isRunning ?? false }
+
+    func ensureRunning() throws {
         if let p = proc, p.isRunning { return }
         guard let uv = Worker.findUV() else { throw DBError("uv not found (install it with: brew install uv)") }
         guard let script = Bundle.main.url(forResource: "worker", withExtension: "py") else {
@@ -292,6 +304,7 @@ final class Worker {
             guard let self else { return }
             self.queue.async {
                 log("Worker exited (status \(p.terminationStatus))")
+                guard self.proc === p else { return }  // an idle-stopped worker exiting after its replacement started
                 self.proc = nil
                 self.stdin = nil
                 self.onExit?()
@@ -322,6 +335,14 @@ final class Worker {
     }
 
     func stop() { proc?.terminate() }
+
+    /// Closing stdin ends the worker's read loop, so it exits once it has answered every request it received.
+    func stopWhenIdle() {
+        try? stdin?.close()
+        proc = nil
+        stdin = nil
+        buffer.removeAll()
+    }
 }
 
 // MARK: - Engine
@@ -354,6 +375,10 @@ final class Engine {
     private var backfillSince: Double?
     private var timer: DispatchSourceTimer?
     private var inError = false
+    private var inFlightSince = Date()
+    private var attempts: [Int64: Int] = [:]
+    private var savedPending = ""
+    private var savedQueued = ""
 
     init(store: Store) { self.store = store }
 
@@ -366,6 +391,8 @@ final class Engine {
             t.setEventHandler { [weak self] in self?.tick() }
             t.resume()
             self.timer = t
+            // The first tick stops this worker again; starting it reads Python, MLX and the model into the page cache.
+            do { try self.worker.ensureRunning() } catch { log("Could not start worker: \(error)") }
         }
     }
 
@@ -398,6 +425,36 @@ final class Engine {
             }
         }
         pump()
+        if let vn = inFlight, Date().timeIntervalSince(inFlightSince) > K.jobTimeout {
+            log("Worker timed out on msg \(vn.pk), terminating it")
+            worker.stop()
+        }
+        // A restart costs ~0.4 s and the loaded worker holds ~2.3 GB, so it is stopped as soon as the queue is empty.
+        if inFlight == nil, jobs.isEmpty, worker.isRunning {
+            log("Stopping idle worker")
+            worker.stopWhenIdle()
+        }
+        saveOutstanding()
+    }
+
+    /// Persists voice messages past the watermark that are not transcribed yet, so a restart does not lose them.
+    private func saveOutstanding() {
+        let p = pending.keys.sorted().map { "\($0):\(pending[$0]!)" }.joined(separator: ",")
+        let q = queued.filter { $0 > 0 }.sorted().map(String.init).joined(separator: ",")
+        if p != savedPending { store.set("pending", p); savedPending = p }
+        if q != savedQueued { store.set("queued", q); savedQueued = q }
+    }
+
+    private func loadOutstanding() {
+        let now = Date().timeIntervalSince1970
+        for item in (store.get("pending") ?? "").split(separator: ",") {
+            let kv = item.split(separator: ":")
+            if kv.count == 2, let pk = Int64(kv[0]), let t = Double(kv[1]) { pending[pk] = t }
+        }
+        for item in (store.get("queued") ?? "").split(separator: ",") {
+            if let pk = Int64(item) { pending[pk] = pending[pk] ?? now }
+        }
+        if !pending.isEmpty { log("Restored \(pending.count) outstanding voice messages") }
     }
 
     private func wanted(_ vn: VoiceNote) -> Bool {
@@ -425,6 +482,7 @@ final class Engine {
                 store.set("watermark_pk", String(watermark!))
             }
             log("Engine started (watermark \(watermark!))")
+            loadOutstanding()
         }
         if !Settings.paused {
             var wm = watermark!
@@ -451,6 +509,7 @@ final class Engine {
         guard inFlight == nil, !jobs.isEmpty else { return }
         let vn = jobs.removeFirst()
         inFlight = vn
+        inFlightSince = Date()
         emit(.busy(jobs.count + 1))
         let lang: Any = Settings.language.isEmpty ? NSNull() : Settings.language
         do {
@@ -475,9 +534,19 @@ final class Engine {
         inFlight = nil
         queued.remove(vn.pk)
         if let error {
-            log("Transcription failed (\(vn.path.lastPathComponent)): \(error)")
-            emit(.status("Transcription failed: \(error.prefix(60))"))
+            let n = (attempts[vn.pk] ?? 0) + 1
+            if n < K.maxAttempts {
+                attempts[vn.pk] = n
+                log("Transcription failed (\(vn.path.lastPathComponent)), retrying (\(n)/\(K.maxAttempts - 1)): \(error)")
+                queued.insert(vn.pk)
+                jobs.append(vn)
+            } else {
+                attempts[vn.pk] = nil
+                log("Transcription failed (\(vn.path.lastPathComponent)): \(error)")
+                emit(.status("Transcription failed: \(error.prefix(60))"))
+            }
         } else {
+            attempts[vn.pk] = nil
             let t = (text ?? "").isEmpty ? "(no speech detected)" : text!
             store.add(vn, text: t, language: language)
             log("Transcribed msg \(vn.pk) (\(vn.duration)s)")
@@ -515,7 +584,16 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func show(title: String, subtitle: String, body: String) {
-        refreshAuthorization()
+        center.getNotificationSettings { s in
+            let ok = s.authorizationStatus == .authorized || s.authorizationStatus == .provisional
+            DispatchQueue.main.async {
+                self.authorized = ok
+                self.post(title: title, subtitle: subtitle, body: body)
+            }
+        }
+    }
+
+    private func post(title: String, subtitle: String, body: String) {
         guard authorized else {
             // Fallback: AppleScript notification (shows up as "Script Editor")
             let p = Process()

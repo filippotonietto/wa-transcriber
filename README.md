@@ -2,7 +2,7 @@
 
 # WA Transcriber
 
-A native macOS menu bar app that **automatically** transcribes WhatsApp Desktop voice messages, **on-device** (Whisper large-v3-turbo on MLX, no cloud).
+A native macOS menu bar app that **automatically** transcribes WhatsApp Desktop voice messages, **on-device** (Cohere Transcribe 2, 6-bit, on MLX, no cloud).
 
 > Not affiliated with WhatsApp or Meta. It only reads local data on your Mac, read-only, and never sends anything over the network.
 
@@ -20,7 +20,7 @@ When a voice message arrives:
   ```bash
   brew install uv ffmpeg
   ```
-- A few GB of free disk space: the Whisper model is downloaded automatically the first time a voice message is transcribed, so the first transcription takes a while.
+- A few GB of free disk space: the model (2 GB) is downloaded automatically the first time the app starts, so the first transcription takes a while.
 
 ## Install from a release
 
@@ -74,7 +74,7 @@ A monochrome symbol (SF Symbol `waveform`) that adapts to light and dark mode:
 
 ```
 src/main.swift          native app (AppKit): menu bar, WhatsApp DB reader, notifications, login item
-worker/worker.py        Python worker (mlx-whisper), launched by the app via `uv run`; JSON over stdin/stdout
+worker/worker.py        Python worker (mlx-audio, Cohere Transcribe 2), launched by the app via `uv run`; JSON over stdin/stdout
 scripts/make_icon.swift generates the app icon
 build.sh                builds the bundle, signs it ad-hoc, and optionally installs or packages it
 ```
