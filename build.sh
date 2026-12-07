@@ -16,7 +16,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 echo "› Compiling"
 swiftc -O -swift-version 5 -target arm64-apple-macos14.0 \
   -framework AppKit -framework ServiceManagement -framework UserNotifications -lsqlite3 \
-  src/main.swift -o "$APP/Contents/MacOS/$NAME"
+  src/Core.swift src/main.swift -o "$APP/Contents/MacOS/$NAME"
 
 echo "› Icon"
 swift scripts/make_icon.swift build/AppIcon.iconset >/dev/null

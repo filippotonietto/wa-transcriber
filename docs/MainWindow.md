@@ -14,7 +14,7 @@ The menu bar item is reduced to what must stay visible at all times, and the use
 | ID | Decision |
 |----|----------|
 | A1 | The window is SwiftUI hosted in an `NSWindow` (`NSHostingController`); the menu bar item and the engine stay AppKit. |
-| A2 | `src/main.swift` is split into `src/Core.swift` (constants, settings, SQLite, WhatsApp, Store, Worker, Engine, Notifier), `src/App.swift` (AppDelegate, menu bar, `main`) and `src/Window.swift` (SwiftUI views). `swiftc` compiles all three. |
+| A2 | `src/main.swift` is split into `src/Core.swift` (constants, settings, SQLite, WhatsApp, Store, Worker, Engine, Notifier), `src/main.swift` (AppDelegate, menu bar, top-level start-up; Swift allows top-level statements only in a file named `main.swift`) and `src/Window.swift` (SwiftUI views). `swiftc` compiles all three. |
 | A3 | Work happens on `feat/main-window`, branched from `main` at `320b29c` (PR #1 merged). Commits follow Conventional Commits. |
 
 ### B. Window and menu bar behaviour
@@ -50,9 +50,7 @@ WhatsApp voice messages are Ogg Opus files.
 
 ## Open questions
 
-- E1. Behaviour at launch when the menu bar icon is hidden: with no icon and no window the running app is invisible.
-  Recommendation: open the window at launch when the icon is hidden, except when launched as a login item.
-  Detecting a login-item launch under `SMAppService` is unverified; if it cannot be detected, the window opens at every launch while the icon is hidden.
+- E1 (decided). When the menu bar icon is hidden, the window opens at every launch, login included.
 
 ## Plan
 
@@ -60,7 +58,7 @@ Each stage is one commit. Smoke commands run against the real WhatsApp database 
 UI smoke is checked by screenshot of the installed app.
 
 ### Stage 1 — refactor: split main.swift
-- `src/main.swift` → `src/Core.swift`, `src/App.swift`
+- `src/main.swift` → `src/Core.swift` + `src/main.swift`
 - `build.sh`
 
 **Budget**: these files; pure move, ±0 lines of logic.
@@ -68,7 +66,7 @@ UI smoke is checked by screenshot of the installed app.
 
 ### Stage 2 — feat(window): window shell and activation policy
 - `src/Window.swift` (new): `NavigationSplitView` with three empty sections
-- `src/App.swift`: window controller, policy switch on open and close, app main menu (App, Edit, Window), "Open WA Transcriber…", `applicationShouldHandleReopen`
+- `src/main.swift`: window controller, policy switch on open and close, app main menu (App, Edit, Window), "Open WA Transcriber…", `applicationShouldHandleReopen`
 - `build.sh`: `-framework SwiftUI`
 
 **Budget**: about +150 lines.
@@ -76,7 +74,7 @@ UI smoke is checked by screenshot of the installed app.
 
 ### Stage 3 — feat(window): settings and slim menu
 - `src/Window.swift`: Settings section
-- `src/App.swift`: menu reduced to B3; status item visibility from the setting; E1 launch behaviour
+- `src/main.swift`: menu reduced to B3; status item visibility from the setting; E1 launch behaviour
 - `src/Core.swift`: `showMenuBarIcon` setting
 
 **Budget**: about +120 / −60 lines.
@@ -85,7 +83,7 @@ UI smoke is checked by screenshot of the installed app.
 ### Stage 4 — feat(window): transcripts view
 - `src/Window.swift`: table, search, chat and date filters, detail, copy, playback, "Transcribe Audio File…"
 - `src/Core.swift`: `Store` query returning chat, sender, path and language; `writeHistoryHTML` and `K.historyHTML` removed
-- `src/App.swift`: reload on `.done`; "Open History" removed
+- `src/main.swift`: reload on `.done`; "Open History" removed
 
 **Budget**: about +200 / −40 lines.
 **Smoke**: the table row count equals `sqlite3 transcripts.sqlite "select count(*) from transcripts"`; a search filters rows; an Ogg Opus voice message plays; a new transcript appears without reopening the window.
