@@ -1,0 +1,37 @@
+# Build output
+build/
+*.iconset/
+*.icns
+*.app/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Swift / Xcode
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Editors
+.vscode/
+.idea/
+*.swp
+
+# Personal data: must never end up in the repo
+*.sqlite
+*.sqlite-*
+*.opus
+*.log
+history.html
+cronologia.html
