@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusText = "Starting…" { didSet { mainWindow.model.status = statusText } }
     private var animTimer: Timer?
     private var animFrame = 0
+    private var shownMenuBarIcon = true
 
     func applicationDidFinishLaunching(_ n: Notification) {
         // Single instance: quit if another copy is already running.
@@ -37,7 +38,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu()
         menu.delegate = self
         statusItem.menu = menu
-        statusItem.isVisible = Settings.showMenuBarIcon
+        shownMenuBarIcon = Settings.showMenuBarIcon
+        statusItem.isVisible = shownMenuBarIcon
         if !Settings.showMenuBarIcon { mainWindow.show() }
         NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) {
             [weak self] _ in self?.settingsChanged()
@@ -255,7 +257,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Settings can change from the window as well as from the menu.
     private func settingsChanged() {
-        statusItem.isVisible = Settings.showMenuBarIcon
+        // NSStatusItem stores its visibility in UserDefaults and posts didChangeNotification before isVisible
+        // reflects the new value, so the guard compares against the last value set here, not isVisible.
+        if shownMenuBarIcon != Settings.showMenuBarIcon {
+            shownMenuBarIcon = Settings.showMenuBarIcon
+            statusItem.isVisible = shownMenuBarIcon
+        }
         switch state {
         case .idle, .paused: setState(Settings.paused ? .paused : .idle)
         default: break
