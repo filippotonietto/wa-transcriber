@@ -264,7 +264,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             statusItem.isVisible = shownMenuBarIcon
         }
         switch state {
-        case .idle, .paused: setState(Settings.paused ? .paused : .idle)
+        case .idle where Settings.paused: setState(.paused)
+        case .paused where !Settings.paused: setState(.idle)
         default: break
         }
     }

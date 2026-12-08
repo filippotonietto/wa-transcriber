@@ -129,10 +129,14 @@ struct TranscriptsView: View {
                 .help("Transcribe Audio File…")
         }
         .onDisappear { player.stop() }
+        .onChange(of: selection) { player.stop() }
+        .onChange(of: rows.map(\.pk)) { _, pks in
+            if let s = selection, !pks.contains(s) { selection = nil }
+        }
     }
 
     @ViewBuilder private var detail: some View {
-        if let t = model.transcripts.first(where: { $0.pk == selection }) {
+        if let t = rows.first(where: { $0.pk == selection }) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -152,6 +156,9 @@ struct TranscriptsView: View {
                         Label(copied == t.pk ? "Copied" : "Copy", systemImage: copied == t.pk ? "checkmark" : "doc.on.doc")
                             .contentTransition(.symbolEffect(.replace))
                     }
+                }
+                if let failure = player.failure {
+                    Text(failure).font(.caption).foregroundStyle(.red)
                 }
                 ScrollView {
                     Text(t.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
@@ -185,6 +192,7 @@ struct TranscriptsView: View {
 
 final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var playing: Int64?
+    @Published var failure: String?
     private var player: AVAudioPlayer?
 
     func toggle(_ t: Transcript) {
@@ -194,11 +202,16 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
         do {
             let p = try AVAudioPlayer(contentsOf: URL(fileURLWithPath: t.path))
             p.delegate = self
-            p.play()
+            guard p.play() else {
+                log("Playback did not start (\(t.path))")
+                failure = "This voice message could not be played."
+                return
+            }
             player = p
             playing = t.pk
         } catch {
             log("Playback failed (\(t.path)): \(error)")
+            failure = "This voice message could not be played: \(error.localizedDescription)"
         }
     }
 
@@ -206,6 +219,7 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
         player?.stop()
         player = nil
         playing = nil
+        failure = nil
     }
 
     func audioPlayerDidFinishPlaying(_ p: AVAudioPlayer, successfully flag: Bool) {
@@ -340,7 +354,13 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Settings")
+        .onAppear(perform: refreshLaunchAtLogin)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshLaunchAtLogin()
+        }
     }
+
+    private func refreshLaunchAtLogin() { launchAtLogin = SMAppService.mainApp.status == .enabled }
 
     private func setLaunchAtLogin(_ on: Bool) {
         let enabled = SMAppService.mainApp.status == .enabled
@@ -381,6 +401,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         model.reload()
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         window?.makeKeyAndOrderFront(nil)
     }
 

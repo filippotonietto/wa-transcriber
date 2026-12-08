@@ -4,7 +4,7 @@
 //   swift scripts/ui-test.swift [--only menu,panes,transcripts,settings,mainmenu] ["/path/to/WA Transcriber.app"]
 //
 // The terminal running it needs Accessibility permission. The app's settings and the clipboard
-// are saved first and restored at the end; the app is relaunched afterwards.
+// are saved first and restored at the end, also on Ctrl-C; the app is relaunched afterwards.
 // "Transcribe Last 24 Hours" runs for real and may transcribe messages the app missed.
 // Not exercised, because they leave the app or change the system: Launch at login,
 // Notification Settings…, Full Disk Access Settings…, Show Data Folder, Grant Access…, Restart, Quit.
@@ -157,6 +157,30 @@ let savedSettings = settingKeys.map { CFPreferencesCopyAppValue($0 as CFString, 
 let clipboard = NSPasteboard.general.string(forType: .string)
 let crashesBefore = crashReports()
 
+var restored = false
+func restore() {
+    if restored { return }
+    restored = true
+    running()?.terminate()
+    _ = waitFor(5) { running() == nil }
+    for (key, value) in zip(settingKeys, savedSettings) {
+        CFPreferencesSetAppValue(key as CFString, value, bundleID as CFString)
+    }
+    CFPreferencesAppSynchronize(bundleID as CFString)
+    NSPasteboard.general.clearContents()
+    if let clipboard { NSPasteboard.general.setString(clipboard, forType: .string) }
+    _ = sh("open '\(appPath)'")
+}
+atexit { restore() }
+// Signal sources fire on the main queue, which the waits in this script keep draining.
+let signalSources = [SIGINT, SIGTERM, SIGHUP].map { sig in
+    signal(sig, SIG_IGN)
+    let s = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+    s.setEventHandler { print("\nInterrupted: restoring settings"); restore(); exit(130) }
+    s.resume()
+    return s
+}
+
 _ = sh("open '\(appPath)'")
 check("app launches", waitFor(10) { running() != nil })
 wait(1.5)
@@ -228,6 +252,12 @@ if let sidebar = outlines().first {
     select(sidebar, rows(sidebar)[0])
     _ = waitFor(2) { windowTitle().hasPrefix("Transcripts") }
 }
+if let w = window() {
+    AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+    check("window minimizes", waitFor(2) { attr(w, kAXMinimizedAttribute) as? Bool == true })
+    _ = sh("open '\(appPath)'")
+    check("reopening restores a minimized window", waitFor(3) { attr(w, kAXMinimizedAttribute) as? Bool == false })
+}
 
 }
 
@@ -291,6 +321,24 @@ if let t = table(), let first = rows(t).first {
         check("Stop changes to Play", waitFor(2) { button("Play") != nil })
     } else { print("SKIP  Play (audio file missing)") }
     alive("detail buttons")
+
+    var playStarted = false
+    if let play = button("Play"), attr(play, kAXEnabledAttribute) as? Bool == true {
+        press(play)
+        playStarted = waitFor(2) { button("Stop") != nil }
+    }
+    if let w = window(), let field = all(w, { attr($0, kAXSubroleAttribute) as? String == "AXSearchField" }).first {
+        click(field)
+        type("zzqqxxnomatch")
+        check("search hiding the selected row clears the detail",
+              waitFor(2) { button("Copy") == nil && button("Play") == nil && button("Stop") == nil })
+        if let clear = children(field).first(where: { attr($0, kAXDescriptionAttribute) as? String == "cancel" }) { click(clear) }
+        _ = waitFor(4) { table().map { rows($0).count } == total }
+        if playStarted, let t = table(), let first = rows(t).first {
+            select(t, first)
+            check("hiding the selected row stops playback", waitFor(2) { button("Play") != nil && button("Stop") == nil })
+        }
+    }
 }
 
 }
@@ -350,14 +398,6 @@ if let a = appElement(), let bar = attr(a, kAXMenuBarAttribute) {
 
 check("no new crash reports", crashReports().subtracting(crashesBefore).isEmpty,
       crashReports().subtracting(crashesBefore).joined(separator: ", "))
-running()?.terminate()
-_ = waitFor(5) { running() == nil }
-for (key, value) in zip(settingKeys, savedSettings) {
-    CFPreferencesSetAppValue(key as CFString, value, bundleID as CFString)
-}
-CFPreferencesAppSynchronize(bundleID as CFString)
-NSPasteboard.general.clearContents()
-if let clipboard { NSPasteboard.general.setString(clipboard, forType: .string) }
-_ = sh("open '\(appPath)'")
+restore()
 print(failures == 0 ? "\nAll checks passed." : "\n\(failures) check(s) failed.")
 exit(failures == 0 ? 0 : 1)

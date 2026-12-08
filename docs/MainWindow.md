@@ -31,7 +31,7 @@ The menu bar item is reduced to what must stay visible at all times, and the use
 |----|----------|
 | C1 | Sidebar sections: Transcripts, Statistics, Settings. |
 | C1a | Transcripts: searchable table, filter by chat and by date range, detail pane with the full text, copy, playback of the original audio, "Transcribe Audio File…" toolbar button. |
-| C1d | Statistics: Swift Charts of minutes transcribed per day, per chat, and languages detected. |
+| C1d | Statistics: Swift Charts of minutes transcribed per day and per chat. The languages chart was built and then dropped in `47bbd3f`. |
 | C1f | Settings: everything removed from the menu (include own messages, notifications, language, launch at login) plus "Show menu bar icon", model name and "Show Data Folder". |
 | C2 | `history.html` and "Open History" are removed. |
 
@@ -46,7 +46,8 @@ The menu bar item is reduced to what must stay visible at all times, and the use
 ### Audio playback
 
 WhatsApp voice messages are Ogg Opus files.
-`afinfo` reads them (`File type ID: Oggf`, `opus`, 48 kHz mono), so Core Audio parses the container; whether `AVAudioPlayer` plays them is to be verified in stage 4.
+`afinfo` reads them (`File type ID: Oggf`, `opus`, 48 kHz mono), so Core Audio parses the container.
+`AVAudioPlayer(contentsOf:)` opens and plays them (checked on a real 9.4 s voice message); if it fails, the detail pane shows the error under the Play button.
 
 ## Open questions
 
@@ -89,7 +90,7 @@ UI smoke is checked by screenshot of the installed app.
 **Smoke**: the table row count equals `sqlite3 transcripts.sqlite "select count(*) from transcripts"`; a search filters rows; an Ogg Opus voice message plays; a new transcript appears without reopening the window.
 
 ### Stage 5 — feat(window): statistics
-- `src/Window.swift`: Swift Charts per day, per chat, per language
+- `src/Window.swift`: Swift Charts per day and per chat
 - `build.sh`: `-framework Charts` if needed
 
 **Budget**: about +100 lines.
@@ -104,7 +105,6 @@ UI smoke is checked by screenshot of the installed app.
 
 - With `.accessory` there is no main menu; text fields in the window get no Cmd-C or Cmd-V without an Edit menu (stage 2).
 - `NSWindow.isReleasedWhenClosed` must be false, or reopening after close crashes (stage 2).
-- `AVAudioPlayer` support for Ogg Opus is unverified; the fallback is `AVPlayer` (stage 4).
 - Hidden icon plus launch at login leaves the app invisible until relaunched (E1).
 
 ## Not in scope
