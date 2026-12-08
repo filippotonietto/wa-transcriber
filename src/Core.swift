@@ -588,17 +588,22 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    func show(title: String, subtitle: String, body: String) {
+    /// Called when an update notification is clicked.
+    var onUpdateClick: (() -> Void)?
+
+    /// `update`: the notification announces an app update; clicking it calls onUpdateClick
+    /// instead of copying the body.
+    func show(title: String, subtitle: String, body: String, update: Bool = false) {
         center.getNotificationSettings { s in
             let ok = s.authorizationStatus == .authorized || s.authorizationStatus == .provisional
             DispatchQueue.main.async {
                 self.authorized = ok
-                self.post(title: title, subtitle: subtitle, body: body)
+                self.post(title: title, subtitle: subtitle, body: body, update: update)
             }
         }
     }
 
-    private func post(title: String, subtitle: String, body: String) {
+    private func post(title: String, subtitle: String, body: String, update: Bool) {
         guard authorized else {
             // Fallback: AppleScript notification (shows up as "Script Editor")
             let p = Process()
@@ -613,8 +618,12 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         c.title = title
         c.subtitle = subtitle
         c.body = body
-        c.categoryIdentifier = "VOICE"
-        c.userInfo = ["text": body]
+        if update {
+            c.userInfo = ["update": true]
+        } else {
+            c.categoryIdentifier = "VOICE"
+            c.userInfo = ["text": body]
+        }
         center.add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
     }
 
@@ -623,11 +632,14 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         completionHandler([.banner, .list])
     }
 
-    // Clicking the notification or "Copy text" copies the transcript
+    // Clicking the notification or "Copy text" copies the transcript; clicking an update notification shows the update
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
-        if let text = response.notification.request.content.userInfo["text"] as? String {
+        let info = response.notification.request.content.userInfo
+        if let text = info["text"] as? String {
             DispatchQueue.main.async { copyToPasteboard(text) }
+        } else if info["update"] as? Bool == true {
+            DispatchQueue.main.async { self.onUpdateClick?() }
         }
         completionHandler()
     }

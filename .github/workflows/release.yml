@@ -1,0 +1,60 @@
+# Publishes a release when a merge to main is due one (see scripts/next-version.sh):
+# builds the app, signs the update with the Sparkle EdDSA key, and attaches the zip and
+# appcast.xml to a new GitHub release. Installed apps read the latest release's appcast.xml.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Decide the version
+        id: version
+        run: |
+          version=$(scripts/next-version.sh)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Next version: ${version:-none, no feat/fix commits since the last tag}"
+
+      - name: Build
+        if: steps.version.outputs.version != ''
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: ./build.sh --release
+
+      - name: Publish
+        if: steps.version.outputs.version != ''
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          tag="v$VERSION"
+          zip="WA-Transcriber-$VERSION.zip"
+          mkdir -p build/dist
+          cp "build/$zip" build/dist/
+          # Release notes: GitHub's list of merged PRs, also embedded in the appcast for Sparkle's update window.
+          gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+            -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" --jq .body > "build/dist/WA-Transcriber-$VERSION.md"
+          printf '%s' "$SPARKLE_PRIVATE_KEY" | .cache/Sparkle-*/bin/generate_appcast --ed-key-file - \
+            --embed-release-notes \
+            --download-url-prefix "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/" \
+            -o build/dist/appcast.xml build/dist
+          grep -q 'sparkle:edSignature=' build/dist/appcast.xml
+          gh release create "$tag" "build/dist/$zip" build/dist/appcast.xml \
+            --target "$GITHUB_SHA" --title "WA Transcriber $VERSION" \
+            --notes-file "build/dist/WA-Transcriber-$VERSION.md" --latest

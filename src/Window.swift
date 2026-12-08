@@ -315,6 +315,7 @@ struct SettingsView: View {
     @AppStorage("showMenuBarIcon") private var showMenuBarIcon = true
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginError: String?
+    @ObservedObject private var updater = Updater.shared
 
     var body: some View {
         Form {
@@ -343,6 +344,18 @@ struct SettingsView: View {
                 Text("App")
             } footer: {
                 Text("With the menu bar icon hidden, open WA Transcriber again from Spotlight or Finder to show this window.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                Toggle("Check for updates automatically", isOn: $updater.automaticallyChecks)
+                Toggle("Download and install updates automatically", isOn: $updater.automaticallyDownloads)
+                LabeledContent("Version", value: updater.version)
+                Button("Check for Updates…") { updater.checkForUpdates() }
+                    .disabled(!updater.canCheck)
+            } header: {
+                Text("Updates")
+            } footer: {
+                Text("Updates come from the project's GitHub releases and are verified with a signature before they are installed. Checking downloads a small file from GitHub; nothing about you or your transcripts is sent.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Data") {

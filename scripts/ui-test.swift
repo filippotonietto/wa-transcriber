@@ -7,7 +7,8 @@
 // are saved first and restored at the end, also on Ctrl-C; the app is relaunched afterwards.
 // "Transcribe Last 24 Hours" runs for real and may transcribe messages the app missed.
 // Not exercised, because they leave the app or change the system: Launch at login,
-// Notification Settings…, Full Disk Access Settings…, Show Data Folder, Grant Access…, Restart, Quit.
+// Notification Settings…, Full Disk Access Settings…, Show Data Folder, Grant Access…, Restart, Quit,
+// Check for Updates… (contacts GitHub).
 
 import AppKit
 
@@ -149,7 +150,8 @@ guard AXIsProcessTrusted() else {
     print("FAIL  this terminal has no Accessibility permission (System Settings > Privacy & Security > Accessibility)")
     exit(2)
 }
-let settingKeys = ["paused", "includeMine", "notifications", "language", "showMenuBarIcon"]
+let settingKeys = ["paused", "includeMine", "notifications", "language", "showMenuBarIcon",
+                   "SUEnableAutomaticChecks", "SUAutomaticallyUpdate"]
 running()?.terminate()
 _ = waitFor(5) { running() == nil }
 CFPreferencesAppSynchronize(bundleID as CFString)
