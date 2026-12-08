@@ -85,6 +85,8 @@ struct TranscriptsView: View {
     @State private var chat = ""
     @State private var period = Period.all
     @State private var selection: Int64?
+    @State private var copied: Int64?
+    @State private var copyReset: Task<Void, Never>?
 
     private var chats: [String] { Set(model.transcripts.map(\.chat)).sorted() }
 
@@ -140,12 +142,16 @@ struct TranscriptsView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button { player.toggle(t) } label: {
+                    Button { withAnimation { player.toggle(t) } } label: {
                         Label(player.playing == t.pk ? "Stop" : "Play",
                               systemImage: player.playing == t.pk ? "stop.fill" : "play.fill")
+                            .contentTransition(.symbolEffect(.replace))
                     }
                     .disabled(!FileManager.default.fileExists(atPath: t.path))
-                    Button { copyToPasteboard(t.text) } label: { Label("Copy", systemImage: "doc.on.doc") }
+                    Button { copy(t) } label: {
+                        Label(copied == t.pk ? "Copied" : "Copy", systemImage: copied == t.pk ? "checkmark" : "doc.on.doc")
+                            .contentTransition(.symbolEffect(.replace))
+                    }
                 }
                 ScrollView {
                     Text(t.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
@@ -154,6 +160,17 @@ struct TranscriptsView: View {
             .padding()
         } else {
             Text("Select a transcript").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func copy(_ t: Transcript) {
+        copyToPasteboard(t.text)
+        withAnimation { copied = t.pk }
+        copyReset?.cancel()
+        copyReset = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            withAnimation { copied = nil }
         }
     }
 
@@ -322,6 +339,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .navigationTitle("Settings")
     }
 
     private func setLaunchAtLogin(_ on: Bool) {
