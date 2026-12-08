@@ -35,3 +35,6 @@ venv/
 *.log
 history.html
 cronologia.html
+
+# Downloaded build dependencies (Sparkle)
+.cache/

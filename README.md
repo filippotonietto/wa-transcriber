@@ -4,7 +4,7 @@
 
 A native macOS app that lives in the menu bar and **automatically** transcribes WhatsApp Desktop voice messages, **on-device** (Cohere Transcribe 2, 6-bit, on MLX, no cloud).
 
-> Not affiliated with WhatsApp or Meta. It only reads local data on your Mac, read-only, and never sends anything over the network.
+> Not affiliated with WhatsApp or Meta. It only reads local data on your Mac, read-only, and your voice messages and transcripts never leave it. The only network traffic is the one-time model download and the update check.
 
 When a voice message arrives:
 1. WhatsApp downloads it (media auto-download for audio must be on);
@@ -28,9 +28,19 @@ When a voice message arrives:
 2. Open it. The app is not notarized by Apple, so macOS blocks it the first time: go to System Settings › Privacy & Security, scroll down and click **Open Anyway** next to the "WA Transcriber" message, then confirm.
 3. Grant the permissions below.
 
+From then on the app updates itself (see [Updates](#updates)).
+
+## Updates
+
+The app checks for updates once a day through [Sparkle](https://sparkle-project.org): it reads `appcast.xml` from this repository's latest GitHub release and offers the new version with its release notes. Every update is verified against the EdDSA public key built into the app before it is extracted, and Full Disk Access carries over (see the note under Permissions).
+
+- If a check finds an update while the app is in the background, it shows a notification and the menu gets *Install Update…*.
+- Settings › Updates turns the daily check on or off, can download and install updates without asking, and has *Check for Updates…* (also in the app menu).
+- The check downloads one small file from GitHub; nothing about you or your transcripts is sent.
+
 ## Build from source
 
-Needs the Xcode command line tools (`xcode-select --install`).
+Needs Xcode: SwiftUI's macros are not part of the command line tools. `build.sh` finds Xcode on its own even when `xcode-select` points to the command line tools. The first build downloads Sparkle into `.cache/` and checks it against a pinned checksum.
 
 ```bash
 git clone <this repository> wa-transcriber
@@ -38,7 +48,22 @@ cd wa-transcriber
 ./build.sh --install     # build, install to /Applications and launch
 ```
 
-`./build.sh --release` also packages the app as a zip for a GitHub release.
+A local build takes its version from the latest `v*` tag; `VERSION=1.2.3 ./build.sh` overrides it.
+
+## Releasing
+
+Releases are automatic. Pull requests are squash-merged, so each commit on `main` carries its PR title, and on every push to `main` the Release workflow uses [`scripts/next-version.sh`](scripts/next-version.sh) to decide whether a release is due:
+
+| PR title | Release |
+|---|---|
+| `feat!: …`, `fix!: …`, or `BREAKING CHANGE` in the description | major |
+| `feat: …` | minor |
+| `fix: …`, `perf: …` | patch |
+| anything else (`docs:`, `chore:`, `ci:`, `refactor:`, …) | none |
+
+The workflow builds the app with that version, signs the update with the `SPARKLE_PRIVATE_KEY` repository secret, and publishes a GitHub release with the zip, `appcast.xml` and notes listing the merged PRs. Installed apps pick it up at their next check. *Build* compiles every pull request.
+
+The private key also lives in the maintainer's login Keychain (Sparkle account `wa-transcriber`). If it is lost, installed apps can no longer verify updates and have to be updated by hand once with a build carrying a new public key.
 
 ## Permissions (one-time)
 
@@ -65,6 +90,7 @@ A monochrome symbol (SF Symbol `waveform`) that adapts to light and dark mode:
 | Latest transcript | Click it to copy its full text |
 | Transcribe Last 24 Hours | Catches up on voice messages received before launch |
 | Paused | Stops watching for new voice messages |
+| Install Update… | Shown when a background check found an update |
 | Open WA Transcriber… | Opens the main window |
 
 ## Window
@@ -73,7 +99,7 @@ While the window is open the app has a Dock icon and an app menu (Settings… is
 
 - **Transcripts**: every transcript in a table, with search, filters by chat and period, the full text, *Copy*, *Play* for the original audio, and toolbar buttons for *Transcribe Last 24 Hours* and *Transcribe Audio File…* (any audio file, several at once).
 - **Statistics**: totals, minutes transcribed per day over the last 30 days, and minutes per chat.
-- **Settings**: Paused, Include my own voice messages, Language (auto-detected by default), the model in use, Notifications, Show menu bar icon, Launch at login, Show Data Folder.
+- **Settings**: Paused, Include my own voice messages, Language (auto-detected by default), the model in use, Notifications, Show menu bar icon, Launch at login, Updates, Show Data Folder.
 
 With *Show menu bar icon* off, the app keeps running without an icon; open *WA Transcriber* again from Spotlight or Finder to show the window, which also opens at every launch.
 
@@ -83,9 +109,12 @@ With *Show menu bar icon* off, the app keeps running without an icon; open *WA T
 src/Core.swift          WhatsApp DB reader, transcript store, worker process, engine, notifications
 src/main.swift          menu bar app (AppKit), app menu, start-up
 src/Window.swift        main window (SwiftUI): transcripts, statistics, settings
+src/Updater.swift       auto-update (Sparkle)
 worker/worker.py        Python worker (mlx-audio, Cohere Transcribe 2), launched by the app via `uv run`; JSON over stdin/stdout
 scripts/make_icon.swift generates the app icon
-build.sh                builds the bundle, signs it ad-hoc, and optionally installs or packages it
+scripts/next-version.sh next release version from the commit titles since the last tag
+build.sh                builds the bundle with Sparkle, signs it ad-hoc, and optionally installs or packages it
+.github/workflows/      Build (every pull request) and Release (every push to main)
 ```
 
 - The app reads `ChatStorage.sqlite`, the Core Data store in WhatsApp's app group container. Voice messages are rows of `ZWAMESSAGE` with `ZMESSAGETYPE = 3`; the audio file is referenced by `ZWAMEDIAITEM.ZMEDIALOCALPATH`. Sender names come from `ZWACHATSESSION.ZPARTNERNAME` for 1:1 chats and from `ZWAGROUPMEMBER` / `ZWAPROFILEPUSHNAME` for groups.

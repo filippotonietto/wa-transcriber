@@ -1,0 +1,18 @@
+# Compiles the app on every pull request: there are no automated tests, so building is the check.
+name: Build
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Build and package
+        run: ./build.sh --release

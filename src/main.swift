@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         Settings.register()
         NSApp.mainMenu = makeMainMenu()
+        startUpdater()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.toolTip = "WA Transcriber"
         let menu = NSMenu()
@@ -92,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         _ = submenu("WA Transcriber", [
             item("About WA Transcriber", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
+            item("Check for Updates…", #selector(Updater.checkForUpdates), "", target: Updater.shared),
             .separator(),
             item("Settings…", #selector(openSettings), ",", target: self),
             .separator(),
@@ -117,6 +119,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ])
         return main
     }
+
+    /// Updates are checked even if the transcript store fails to open, so a fix can still arrive.
+    private func startUpdater() {
+        let updater = Updater.shared
+        updater.onUpdateFound = { [weak self] version in
+            self?.notifier.show(title: "WA Transcriber \(version) is available",
+                                subtitle: "", body: "Click to install it, or choose Install Update… from the menu.", update: true)
+        }
+        notifier.onUpdateClick = { updater.checkForUpdates() }
+        updater.start()
+    }
+
+    @objc private func installUpdate() { Updater.shared.checkForUpdates() }
 
     @objc private func openWindow() { mainWindow.show() }
     @objc private func openSettings() { mainWindow.show(.settings) }
@@ -228,6 +243,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(action("Transcribe Last 24 Hours", #selector(backfill)))
         menu.addItem(toggle("Paused", Settings.paused, #selector(togglePause)))
         menu.addItem(.separator())
+        if let version = Updater.shared.pendingVersion {
+            menu.addItem(action("Install Update \(version)…", #selector(installUpdate)))
+        }
         menu.addItem(action("Open WA Transcriber…", #selector(openWindow)))
         menu.addItem(action("Quit WA Transcriber", #selector(quit), key: "q"))
     }
@@ -300,7 +318,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             1. Turn on the switch next to "WA Transcriber" (if it isn't listed, click + and choose Applications › WA Transcriber).
             2. Come back and choose "Restart WA Transcriber" from the menu.
 
-            The app only reads WhatsApp's database and audio files, read-only, and never sends anything over the network.
+            The app only reads WhatsApp's database and audio files, read-only, and never sends your data anywhere.
             """
         a.addButton(withTitle: "Open System Settings")
         a.addButton(withTitle: "Cancel")
