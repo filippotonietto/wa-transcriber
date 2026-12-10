@@ -26,17 +26,6 @@ VERSION="${VERSION#v}"
 REPO="${GITHUB_REPOSITORY:-$(git remote get-url origin 2>/dev/null | sed -E 's#^.*github\.com[:/]##; s#\.git$##')}"
 FEED_URL="${FEED_URL:-https://github.com/$REPO/releases/latest/download/appcast.xml}"
 
-# SwiftUI's macros (@State) ship with Xcode, not with the Command Line Tools.
-macros="Platforms/MacOSX.platform/Developer/usr/lib/swift/host/plugins/libSwiftUIMacros.dylib"
-if [[ ! -e "$(xcode-select -p)/$macros" ]]; then
-  xcode=$(mdfind "kMDItemCFBundleIdentifier == 'com.apple.dt.Xcode'" 2>/dev/null | head -1)
-  [[ -z "$xcode" && -d /Applications/Xcode.app ]] && xcode=/Applications/Xcode.app
-  if [[ -z "$xcode" || ! -e "$xcode/Contents/Developer/$macros" ]]; then
-    echo "error: building needs Xcode (SwiftUI macros are missing from $(xcode-select -p))" >&2
-    exit 1
-  fi
-  export DEVELOPER_DIR="$xcode/Contents/Developer"
-fi
 
 if [[ ! -d "$SPARKLE_DIR/Sparkle.framework" ]]; then
   echo "› Downloading Sparkle $SPARKLE_VERSION"

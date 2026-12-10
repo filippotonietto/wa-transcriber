@@ -140,7 +140,7 @@ struct VoiceNote {
     let pk: Int64
     let date: Double  // Unix
     let fromMe: Bool
-    let path: URL
+    let path: URL?  // nil until WhatsApp has downloaded the audio
     let duration: Int
     let chat: String
     let sender: String
@@ -174,14 +174,13 @@ enum WhatsApp {
 
     static func notes(where clause: String, _ args: [Any?]) throws -> [VoiceNote] {
         let rows = try open().query(String(format: voiceSQL, clause), args)
-        return rows.compactMap { r in
-            guard let rel = asString(r[3]) else { return nil }
+        return rows.map { r in
             let fromMe = asInt(r[2]) != 0
             let isGroup = asString(r[6])?.hasSuffix("@g.us") ?? false
             let chat = asString(r[5]) ?? "Chat"
             let sender = fromMe ? "Me" : (isGroup ? (asString(r[7]) ?? asString(r[8]) ?? asString(r[9]) ?? "Someone") : chat)
             return VoiceNote(pk: asInt(r[0]), date: asDouble(r[1]) + K.coreDataEpoch, fromMe: fromMe,
-                             path: K.waMediaRoot.appendingPathComponent(rel), duration: Int(asInt(r[4])),
+                             path: asString(r[3]).map { K.waMediaRoot.appendingPathComponent($0) }, duration: Int(asInt(r[4])),
                              chat: chat, sender: sender, isGroup: isGroup)
         }
     }
@@ -224,6 +223,7 @@ final class Store {
                 duration INTEGER, path TEXT, text TEXT, language TEXT, created_at REAL)
             """)
         try db.query("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)")
+        try db.query("CREATE INDEX IF NOT EXISTS transcripts_date ON transcripts(date)")
     }
 
     @discardableResult
@@ -236,11 +236,17 @@ final class Store {
 
     func get(_ k: String) -> String? { asString(run("SELECT v FROM kv WHERE k=?", [k])?.first?.first ?? nil) }
     func set(_ k: String, _ v: String) { run("INSERT OR REPLACE INTO kv VALUES (?, ?)", [k, v]) }
-    func has(_ pk: Int64) -> Bool { !(run("SELECT 1 FROM transcripts WHERE msg_pk=?", [pk]) ?? []).isEmpty }
+    /// Matched on date and duration: a WhatsApp database rebuild renumbers message IDs and clears media paths, the date stays.
+    func has(_ vn: VoiceNote) -> Bool {
+        !(run("SELECT 1 FROM transcripts WHERE date=? AND duration=?", [vn.date, vn.duration]) ?? []).isEmpty
+    }
 
     func add(_ vn: VoiceNote, text: String, language: String?) {
+        // A transcript of another message that held this ID before WhatsApp renumbered moves to a negative ID instead of being replaced.
+        run("UPDATE transcripts SET msg_pk = -msg_pk WHERE msg_pk=? AND msg_pk>0 AND NOT (date=? AND duration=?)",
+            [vn.pk, vn.date, vn.duration])
         run("INSERT OR REPLACE INTO transcripts VALUES (?,?,?,?,?,?,?,?,?,?)",
-                          [vn.pk, vn.date, vn.chat, vn.sender, vn.label, vn.duration, vn.path.path, text,
+                          [vn.pk, vn.date, vn.chat, vn.sender, vn.label, vn.duration, vn.path?.path ?? "", text,
                            language, Date().timeIntervalSince1970])
     }
 
@@ -463,12 +469,12 @@ final class Engine {
     }
 
     private func wanted(_ vn: VoiceNote) -> Bool {
-        !queued.contains(vn.pk) && !store.has(vn.pk) && (Settings.includeMine || !vn.fromMe)
+        !queued.contains(vn.pk) && !store.has(vn) && (Settings.includeMine || !vn.fromMe)
     }
 
     private func consider(_ vn: VoiceNote) {
         guard wanted(vn) else { pending[vn.pk] = nil; return }
-        let size = (try? vn.path.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        let size = (try? vn.path?.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         if size > 0 {
             pending[vn.pk] = nil
             queued.insert(vn.pk)
@@ -490,12 +496,23 @@ final class Engine {
             loadOutstanding()
         }
         if !Settings.paused {
+            let maxPK = try WhatsApp.maxMessagePK()
+            if maxPK < watermark! {
+                log("WhatsApp message IDs restarted (highest \(maxPK), watermark \(watermark!)), resetting the watermark")
+                watermark = maxPK
+                store.set("watermark_pk", String(maxPK))
+                pending.removeAll()
+                let floor = Date().timeIntervalSince1970 - K.pendingTTL
+                store.set("min_date", String(floor))
+                backfillSince = floor
+            }
+            let minDate = Double(store.get("min_date") ?? "") ?? 0
             var wm = watermark!
             for vn in try WhatsApp.notes(afterPK: wm) {
-                consider(vn)
+                if vn.date >= minDate { consider(vn) }  // a rebuilt database can re-add old messages above the watermark
                 wm = max(wm, vn.pk)
             }
-            wm = max(wm, try WhatsApp.maxMessagePK())
+            wm = max(wm, maxPK)
             if wm != watermark { watermark = wm; store.set("watermark_pk", String(wm)) }
 
             let now = Date().timeIntervalSince1970
@@ -518,7 +535,7 @@ final class Engine {
         emit(.busy(jobs.count + 1))
         let lang: Any = Settings.language.isEmpty ? NSNull() : Settings.language
         do {
-            try worker.send(["id": vn.pk, "path": vn.path.path, "language": lang])
+            try worker.send(["id": vn.pk, "path": vn.path?.path ?? "", "language": lang])
         } catch {
             log("Could not send job to worker: \(error)")
             finish(vn, text: nil, error: "\(error)")
@@ -542,12 +559,12 @@ final class Engine {
             let n = (attempts[vn.pk] ?? 0) + 1
             if n < K.maxAttempts {
                 attempts[vn.pk] = n
-                log("Transcription failed (\(vn.path.lastPathComponent)), retrying (\(n)/\(K.maxAttempts - 1)): \(error)")
+                log("Transcription failed (\(vn.path?.lastPathComponent ?? "")), retrying (\(n)/\(K.maxAttempts - 1)): \(error)")
                 queued.insert(vn.pk)
                 jobs.append(vn)
             } else {
                 attempts[vn.pk] = nil
-                log("Transcription failed (\(vn.path.lastPathComponent)): \(error)")
+                log("Transcription failed (\(vn.path?.lastPathComponent ?? "")): \(error)")
                 emit(.status("Transcription failed: \(error.prefix(60))"))
             }
         } else {
